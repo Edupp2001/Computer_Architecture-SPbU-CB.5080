@@ -18,6 +18,10 @@ import curses
 import os
 import sys
 import time
+import secrets
+import shutil
+import subprocess
+from pathlib import Path
 
 # seg[0]=a, 1=b, 2=c, 3=d, 4=e, 5=f, 6=g
 SEG_ORDER = "abcdefg"
@@ -37,7 +41,7 @@ def glyph(mask):
     ]
 
 
-def draw(stdscr, masks, auto, period, help_on):
+def draw(stdscr, masks, auto, period, help_on, alarm, enabled, buzzer, challenge, typed):
     height, width = stdscr.getmaxyx()
 
     def put(y, x, text):
@@ -60,12 +64,16 @@ def draw(stdscr, masks, auto, period, help_on):
         put(2 + row, 2, line)
 
     state = "auto tick: %s  period: %.2fs" % ("ON " if auto else "OFF", period)
-    keys = "q quit | r reset | h hour+ | m min+ | p auto | space step | ? help"
-    put(8, 1, state + "   " + keys)
-
-    if help_on:
-        put(10, 1, "T=count  R=reset  H=hour+  M=min+  Q=quit (protocol over cmd.fifo)")
-        put(11, 1, "Frame: S <seg_h10> ... <seg_s1> in hex, bits = gfedcba")
+    put(8, 1, state)
+    put(9, 1, "Clock: h/H hour +/- | m/M min +/- | s/S sec +/-")
+    put(10, 1, f"Alarm {alarm[:2]}:{alarm[2:4]}:{alarm[4:]} {'ON' if enabled else 'OFF'}")
+    put(11, 1, "Alarm: j/J hour +/- | k/K min +/- | l/L sec +/- | a toggle")
+    put(12, 1, "q quit | r reset | p auto | space step | ? help")
+    if challenge:
+        put(14, 1, "ALARM! Type this code exactly: " + challenge)
+        put(15, 1, "Input: " + typed + "  (Backspace to correct)")
+    elif help_on:
+        put(14, 1, "Uppercase (Shift) decreases a field; lowercase increases it.")
     stdscr.refresh()
 
 
@@ -92,6 +100,26 @@ def run(stdscr, args):
     help_on = False
     dirty = True
 
+    alarm, enabled, buzzer = "000000", False, False
+    challenge = typed = ""
+    player = None
+    next_sound = 0.0
+    audio = shutil.which("paplay") or shutil.which("aplay")
+    sound = str(Path(__file__).with_name("alarm.wav"))
+    commands = {"h":"H", "H":"HD", "m":"M", "M":"MD", "s":"S", "S":"SD",
+                "j":"J", "J":"JD", "k":"K", "K":"KD", "l":"L", "L":"LD", "a":"A"}
+
+    def stop_sound():
+        nonlocal player
+        if player is not None:
+            if player.poll() is None:
+                player.terminate()
+                try:
+                    player.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    player.kill()
+                    player.wait()
+            player = None
     send("R")  # сбросить X-состояние регистров DUT
 
     try:
@@ -103,16 +131,25 @@ def run(stdscr, args):
 
             ch = stdscr.getch()
             if ch != -1:
-                key = chr(ch).lower()
-                if key == "q":
+                key = chr(ch) if 0 <= ch < 256 else ""
+                if challenge:
+                    if ch in (curses.KEY_BACKSPACE, 127, 8):
+                        typed = typed[:-1]
+                    elif key and key in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789":
+                        typed += key
+                        if typed == challenge:
+                            challenge = typed = ""
+                            stop_sound()
+                        elif len(typed) >= len(challenge):
+                            typed = ""
+                    dirty = True
+                elif key == "q":
                     send("Q")
                     break
                 elif key == "r":
                     send("R")
-                elif key == "h":
-                    send("H")
-                elif key == "m":
-                    send("M")
+                elif key in commands:
+                    send(commands[key])
                 elif key == "p":
                     auto = not auto
                     next_tick = now + period
@@ -133,21 +170,43 @@ def run(stdscr, args):
                 while "\n" in buffer:
                     line, buffer = buffer.split("\n", 1)
                     parts = line.split()
-                    if len(parts) >= 7 and parts[0] == "S":
+                    if len(parts) == 12 and parts[0] == "S" and parts[7] == "B" and parts[9] == "A":
                         try:
                             frame = [int(x, 16) for x in parts[1:7]]
                         except ValueError:
                             continue
+                        new_buzzer = parts[8] == "1"
+                        new_alarm = parts[10]
+                        new_enabled = parts[11] == "1"
+                        if new_buzzer and not buzzer and not challenge:
+                            challenge = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
+                            typed = ""
+                            next_sound = 0.0
+                            dirty = True
+                        if (new_alarm, new_enabled, new_buzzer) != (alarm, enabled, buzzer):
+                            alarm, enabled, buzzer = new_alarm, new_enabled, new_buzzer
+                            dirty = True
                         if frame != masks:
                             masks = frame
                             dirty = True
 
+            if challenge and now >= next_sound:
+                if player is None or player.poll() is not None:
+                    if audio:
+                        try:
+                            player = subprocess.Popen([audio, sound], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        except OSError:
+                            audio = None
+                    if not audio or (player is not None and player.poll() not in (None, 0)):
+                        curses.beep()
+                    next_sound = now + 0.4
             if dirty:
-                draw(stdscr, masks, auto, period, help_on)
+                draw(stdscr, masks, auto, period, help_on, alarm, enabled, buzzer, challenge, typed)
                 dirty = False
 
             time.sleep(0.02)
     finally:
+        stop_sound()
         os.close(cmd_fd)
         os.close(disp_fd)
 

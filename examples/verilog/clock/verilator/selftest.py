@@ -46,7 +46,7 @@ def main():
     def send(code):
         os.write(cmd_fd, (code + "\n").encode("ascii"))
 
-    def wait_frame(hh, mm, ss, timeout=3.0):
+    def wait_frame(hh, mm, ss, timeout=3.0, buzzer=0, alarm=None):
         nonlocal buffer
         want = expected(hh, mm, ss)
         deadline = time.monotonic() + timeout
@@ -63,10 +63,10 @@ def main():
                     if not line.startswith("S "):
                         continue
                     parts = line.split()[1:]
-                    if len(parts) != 6 or any("x" in p.lower() for p in parts):
+                    if len(parts) != 11 or parts[6] != "B" or parts[8] != "A" or any("x" in p.lower() for p in parts[:6]):
                         continue
-                    frame = [int(x, 16) for x in parts]
-                    if frame == want:
+                    frame = [int(x, 16) for x in parts[:6]]
+                    if frame == want and parts[7] == str(buzzer) and (alarm is None or tuple(parts[9:11]) == alarm):
                         return
                     seen.append(line)
             time.sleep(0.005)
@@ -104,6 +104,49 @@ def main():
         wait_frame(23, 59, 59)
         send("T")
         wait_frame(0, 0, 0)
+
+        send("R")
+        wait_frame(0, 0, 0, alarm=("000000", "0"))
+        send("K")
+        wait_frame(0, 0, 0, alarm=("000100", "0"))
+        send("A")
+        wait_frame(0, 0, 0, alarm=("000100", "1"))
+        for _ in range(60):
+            send("T")
+        wait_frame(0, 1, 0, buzzer=1)
+        send("T")
+        wait_frame(0, 1, 1)
+        send("A")
+        wait_frame(0, 1, 1, alarm=("000100", "0"))
+        send("J")
+        wait_frame(0, 1, 1, alarm=("010100", "0"))
+        send("R")
+        wait_frame(0, 0, 0)
+        send("HD")
+        wait_frame(23, 0, 0)
+        send("MD")
+        wait_frame(23, 59, 0)
+        send("SD")
+        wait_frame(23, 59, 59)
+        send("S")
+        wait_frame(23, 59, 0)
+        send("JD")
+        wait_frame(23, 59, 0, alarm=("230000", "0"))
+        send("KD")
+        wait_frame(23, 59, 0, alarm=("235900", "0"))
+        send("LD")
+        wait_frame(23, 59, 0, alarm=("235959", "0"))
+        send("L")
+        wait_frame(23, 59, 0, alarm=("235900", "0"))
+        send("R")
+        wait_frame(0, 0, 0)
+        send("L")
+        wait_frame(0, 0, 0, alarm=("000001", "0"))
+        send("A")
+        wait_frame(0, 0, 0, alarm=("000001", "1"))
+        send("T")
+        wait_frame(0, 0, 1, buzzer=1)
+        print("alarm selftest: OK")
 
         print("verilator selftest: OK (reset / carry / H+ / M+ / 23:59:59 wrap)")
     finally:

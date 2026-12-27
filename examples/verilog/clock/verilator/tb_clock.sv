@@ -6,18 +6,23 @@
 `timescale 1ns/1ps
 
 module tb_clock;
-    localparam logic [1:0] LC_COUNT = 2'd0;
-    localparam logic [1:0] LC_RESET = 2'd1;
-    localparam logic [1:0] LC_HOUR  = 2'd2;
-    localparam logic [1:0] LC_MIN   = 2'd3;
+    localparam logic [3:0] LC_COUNT = 4'd0;
+    localparam logic [3:0] LC_RESET = 4'd1;
+    localparam logic [3:0] LC_HOUR  = 4'd2;
+    localparam logic [3:0] LC_MIN   = 4'd3;
 
     logic       clk = 1'b0;
-    logic [1:0] cmd = LC_COUNT;
+    logic [3:0] cmd = LC_COUNT;
 
     digits_if digits_bus();
+    wire buzzer, alarm_enabled;
+    wire [23:0] alarm_time;
     clock_core dut (
         .clk(clk),
         .cmd(cmd),
+        .buzzer(buzzer),
+        .alarm_time(alarm_time),
+        .alarm_enabled(alarm_enabled),
         .bus(digits_bus)
     );
 
@@ -53,9 +58,9 @@ module tb_clock;
         begin
             frame_fd = $fopen(disp_path, "w");
             if (frame_fd != 0) begin
-                $fdisplay(frame_fd, "S %02h %02h %02h %02h %02h %02h",
+                $fdisplay(frame_fd, "S %02h %02h %02h %02h %02h %02h B %0d A %06h %0d",
                           e_h10.q.seg, e_h1.q.seg, e_m10.q.seg,
-                          e_m1.q.seg,  e_s10.q.seg, e_s1.q.seg);
+                          e_m1.q.seg,  e_s10.q.seg, e_s1.q.seg, buzzer, alarm_time, alarm_enabled);
                 $fclose(frame_fd);
             end
         end
@@ -63,7 +68,7 @@ module tb_clock;
 
     // Одна команда = один такт = один кадр. Кадр пишется здесь же,
     // чтобы не зависеть от порядка запуска initial-процессов.
-    task automatic step(input logic [1:0] op);
+    task automatic step(input logic [3:0] op);
         begin
             cmd = op;
             #1 clk = 1'b1;
@@ -102,23 +107,33 @@ module tb_clock;
             n = $fgets(line, cmd_fd);
             if (n <= 0) begin
                 #1;
-                continue;
-            end
-            n = $sscanf(line, "%s", key);
-            if (n < 1)
-                continue;
-
+            end else begin
+                n = $sscanf(line, "%s", key);
+                if (n >= 1) begin
             case (key)
                 "T": step(LC_COUNT);
                 "R": step(LC_RESET);
                 "H": step(LC_HOUR);
                 "M": step(LC_MIN);
+                "J": step(4'd4);
+                "K": step(4'd5);
+                "A": step(4'd6);
+                "S": step(4'd7);
+                "HD": step(4'd8);
+                "MD": step(4'd9);
+                "SD": step(4'd10);
+                "JD": step(4'd11);
+                "KD": step(4'd12);
+                "L": step(4'd13);
+                "LD": step(4'd14);
                 "Q": begin
                          $fclose(cmd_fd);
                          $finish;
                      end
                 default: $display("tb: unknown command [%0s]", key);
             endcase
+                end
+            end
         end
     end
 endmodule
